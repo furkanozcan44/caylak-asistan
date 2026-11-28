@@ -1,0 +1,42 @@
+name: Build and publish Çaylak release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Inno Setup
+        run: choco install innosetup --yes --no-progress
+
+      - name: Build application and installer
+        run: python build.py
+        env:
+          CHAYLAK_VERSION: ${{ github.ref_name }}
+
+      - name: Create checksum and GitHub release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $installer = ".\installer\Çaylak-Kurulum.exe"
+          $hash = (Get-FileHash $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -Path "$installer.sha256" -Value $hash -Encoding ascii
+          gh release create "$env:GITHUB_REF_NAME" $installer "$installer.sha256" `
+            --repo "$env:GITHUB_REPOSITORY" `
+            --title "Çaylak $env:GITHUB_REF_NAME" `
+            --generate-notes
