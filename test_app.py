@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 from pathlib import Path
 from queue import Queue
 import shutil
@@ -10,6 +11,7 @@ from urllib.error import HTTPError, URLError
 
 from app import (
     AssistantApp,
+    acquire_single_instance,
     ensure_ollama_ready,
     extract_direct_urls,
     extract_vehicle_listings,
@@ -101,6 +103,12 @@ class DirectWebSourceTests(unittest.TestCase):
 
 
 class LocalAppSupportTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "Windows mutex behavior")
+    def test_only_one_process_can_acquire_the_app_mutex(self):
+        mutex_name = f"Local\\Caylak-Test-{os.getpid()}"
+        self.assertTrue(acquire_single_instance(mutex_name))
+        self.assertFalse(acquire_single_instance(mutex_name))
+
     def test_launches_detached_update_helper_with_install_paths(self):
         powershell = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
         with (

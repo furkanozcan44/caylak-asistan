@@ -1,6 +1,6 @@
 #define AppName "Çaylak"
 #ifndef AppVersion
-  #define AppVersion "1.2.5"
+  #define AppVersion "1.2.6"
 #endif
 #define AppExeName "Çaylak.exe"
 
@@ -35,3 +35,4 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; IconFilename:
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Description: "{#AppName} uygulamasını başlat"; Flags: postinstall nowait; Check: not WizardSilent
+Filename: "{app}\{#AppExeName}"; Flags: nowait; Check: WizardSilent

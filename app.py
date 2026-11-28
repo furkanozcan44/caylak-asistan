@@ -1,3 +1,4 @@
+import ctypes
 import json
 import math
 import os
@@ -31,6 +32,7 @@ BASE_DIR = (
 )
 RESOURCE_DIR = Path(getattr(sys, "_MEIPASS", BASE_DIR))
 APP_ICON_PATH = RESOURCE_DIR / "caylak.ico"
+APP_INSTANCE_MUTEX = None
 OLLAMA_URL = "http://127.0.0.1:11434/api/chat"
 OLLAMA_TAGS_URL = "http://127.0.0.1:11434/api/tags"
 OLLAMA_START_TIMEOUT = 20
@@ -132,6 +134,29 @@ def find_ollama_executable():
         (Path(candidate) for candidate in candidates if candidate and Path(candidate).is_file()),
         None,
     )
+
+
+def acquire_single_instance(mutex_name="Local\\Caylak-Desktop-Assistant"):
+    global APP_INSTANCE_MUTEX
+    if os.name != "nt":
+        return True
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    create_mutex = kernel32.CreateMutexW
+    create_mutex.argtypes = (ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p)
+    create_mutex.restype = ctypes.c_void_p
+    close_handle = kernel32.CloseHandle
+    close_handle.argtypes = (ctypes.c_void_p,)
+    close_handle.restype = ctypes.c_bool
+    ctypes.set_last_error(0)
+    handle = create_mutex(None, True, mutex_name)
+    if not handle:
+        raise ctypes.WinError(ctypes.get_last_error())
+    if ctypes.get_last_error() == 183:
+        close_handle(handle)
+        return False
+    APP_INSTANCE_MUTEX = handle
+    return True
 
 
 def get_ollama_models():
@@ -517,6 +542,7 @@ def extract_price_range(text):
     matches = list(NUMBER_PATTERN.finditer(text))
     if len(matches) < 2:
         return None
+
 
     lowered = text.casefold()
     if not any(term in lowered for term in PRICE_CONTEXT_TERMS):
@@ -1616,5 +1642,7 @@ class AssistantApp:
 
 
 if __name__ == "__main__":
+    if not acquire_single_instance():
+        sys.exit(0)
     root = tk.Tk()
     AssistantApp(root).root.mainloop()
