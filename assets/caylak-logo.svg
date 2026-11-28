@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="bubble" x1="52" y1="62" x2="204" y2="188" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#35D6C2"/>
+      <stop offset="1" stop-color="#7775FF"/>
+    </linearGradient>
+    <linearGradient id="spark" x1="176" y1="31" x2="215" y2="70" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#F6F7FF"/>
+      <stop offset="1" stop-color="#9AF3DE"/>
+    </linearGradient>
+  </defs>
+  <rect x="12" y="12" width="232" height="232" rx="56" fill="#0B1020"/>
+  <rect x="12.75" y="12.75" width="230.5" height="230.5" rx="55.25" fill="none" stroke="#283752" stroke-width="1.5"/>
+  <path d="M70 56H186C198.15 56 208 65.85 208 78V144C208 156.15 198.15 166 186 166H132L91 201V166H70C57.85 166 48 156.15 48 144V78C48 65.85 57.85 56 70 56Z" fill="url(#bubble)"/>
+  <path d="M78 70H178" stroke="#FFFFFF" stroke-opacity=".3" stroke-width="2" stroke-linecap="round"/>
+  <circle cx="87" cy="112" r="7" fill="#F8FAFC"/>
+  <circle cx="115" cy="112" r="7" fill="#F8FAFC"/>
+  <circle cx="143" cy="112" r="7" fill="#F8FAFC"/>
+  <path d="M194 26L200 43L217 49L200 55L194 72L188 55L171 49L188 43L194 26Z" fill="url(#spark)"/>
+</svg>

@@ -1,6 +1,6 @@
 #define AppName "Çaylak"
 #ifndef AppVersion
-  #define AppVersion "1.2.0"
+  #define AppVersion "1.2.1"
 #endif
 #define AppExeName "Çaylak.exe"
 
@@ -10,6 +10,7 @@ AppName={#AppName}
 AppVersion={#AppVersion}
 AppPublisher={#AppName}
 DefaultDirName={localappdata}\Programs\{#AppName}
+SetupIconFile=assets\caylak.ico
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest

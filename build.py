@@ -15,6 +15,7 @@ INSTALLER_DIR = ROOT / "installer"
 INSTALLER = INSTALLER_DIR / "Çaylak-Kurulum.exe"
 VERSION_FILE = ROOT / "app_version.txt"
 BUNDLED_VERSION_FILE = ROOT / "build" / "app_version.txt"
+ICON_FILE = ROOT / "assets" / "caylak.ico"
 
 
 def get_build_version():
@@ -52,6 +53,8 @@ def main():
         directory.mkdir(parents=True, exist_ok=True)
 
     version = get_build_version()
+    if not ICON_FILE.is_file():
+        raise SystemExit(f"Uygulama simgesi bulunamadı: {ICON_FILE}")
     BUNDLED_VERSION_FILE.write_text(version, encoding="ascii")
 
     subprocess.run(
@@ -76,6 +79,8 @@ def main():
             "--windowed",
             "--name",
             "Çaylak",
+            "--icon",
+            str(ICON_FILE),
             "--distpath",
             str(DIST),
             "--workpath",
@@ -84,6 +89,8 @@ def main():
             str(SPEC),
             "--add-data",
             f"{BUNDLED_VERSION_FILE};.",
+            "--add-data",
+            f"{ICON_FILE};.",
             str(ROOT / "app.py"),
         ],
         check=True,

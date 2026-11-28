@@ -29,6 +29,8 @@ BASE_DIR = (
     if getattr(sys, "frozen", False)
     else Path(__file__).resolve().parent
 )
+RESOURCE_DIR = Path(getattr(sys, "_MEIPASS", BASE_DIR))
+APP_ICON_PATH = RESOURCE_DIR / "caylak.ico"
 OLLAMA_URL = "http://127.0.0.1:11434/api/chat"
 OLLAMA_TAGS_URL = "http://127.0.0.1:11434/api/tags"
 OLLAMA_START_TIMEOUT = 20
@@ -710,6 +712,7 @@ class AssistantApp:
     def __init__(self, root):
         self.root = root
         self.root.title("Çaylak")
+        self.root.iconbitmap(str(APP_ICON_PATH))
         self.root.geometry("1180x760")
         self.root.minsize(860, 600)
         self.root.configure(background=COLORS["background"])
