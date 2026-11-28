@@ -11,7 +11,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 GITHUB_REPOSITORY = "furkanozcan44/caylak-asistan"
 GITHUB_API_URL = f"https://api.github.com/repos/{GITHUB_REPOSITORY}/releases/latest"
-INSTALLER_NAME = "Çaylak-Kurulum.exe"
+INSTALLER_NAME = "Caylak-Kurulum.exe"
 MAX_INSTALLER_SIZE = 500 * 1024 * 1024
 VERSION_PATTERN = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
 ALLOWED_GITHUB_HOSTS = {
