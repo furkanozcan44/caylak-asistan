@@ -1,4 +1,5 @@
 import json
+import math
 import os
 import queue
 import shutil
@@ -11,7 +12,9 @@ import re
 import socket
 import sys
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from html.parser import HTMLParser
 from tkinter import filedialog, messagebox, scrolledtext
 from pathlib import Path
@@ -41,6 +44,19 @@ MAX_VEHICLE_LISTING_PAGES = 2
 MAX_PAGE_BYTES = 1_000_000
 MAX_PAGE_TEXT = 1_200
 MAX_HISTORY_MESSAGES = 8
+COLORS = {
+    "background": "#0B1020",
+    "sidebar": "#111827",
+    "panel": "#151D2E",
+    "panel_border": "#26334A",
+    "input": "#101827",
+    "text": "#E7ECF5",
+    "muted": "#94A3B8",
+    "accent": "#8B9CFF",
+    "accent_hover": "#A7B2FF",
+    "user": "#A7F3D0",
+    "error": "#FDA4AF",
+}
 NUMBER_PATTERN = re.compile(r"(?<![\w])(?:\d{1,3}(?:[.,\s]\d{3})+|\d+)(?![\w])")
 DIRECT_URL_PATTERN = re.compile(
     r"""(?i)(?:https?://|www\.)[^\s<>"'`]+|"""
@@ -190,6 +206,119 @@ def model_generation_options(search_enabled):
         "num_predict": 500 if search_enabled else 320,
         "num_ctx": 8192 if search_enabled else 4096,
     }
+
+
+def conversation_store_path():
+    app_data = os.getenv("APPDATA")
+    root = Path(app_data) if app_data else Path.home() / "AppData" / "Roaming"
+    return root / "Caylak" / "conversations.json"
+
+
+def load_conversations(path):
+    path = Path(path)
+    if not path.exists():
+        return []
+    try:
+        conversations = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"Sohbet geçmişi okunamadı: {exc}") from exc
+    if not isinstance(conversations, list) or any(
+        not isinstance(item, dict)
+        or not isinstance(item.get("id"), str)
+        or not isinstance(item.get("title"), str)
+        or not isinstance(item.get("messages"), list)
+        or any(
+            not isinstance(message, dict)
+            or message.get("role") not in ("user", "assistant")
+            or not isinstance(message.get("content"), str)
+            for message in item.get("messages", [])
+        )
+        for item in conversations
+    ):
+        raise RuntimeError("Sohbet geçmişi dosyasının biçimi geçersiz.")
+    return conversations
+
+
+def save_conversations(path, conversations):
+    path = Path(path)
+    temporary_path = path.with_name(path.name + ".tmp")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary_path.write_text(
+            json.dumps(conversations, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        os.replace(temporary_path, path)
+    except OSError as exc:
+        try:
+            temporary_path.unlink()
+        except FileNotFoundError:
+            pass
+        raise RuntimeError(f"Sohbet geçmişi kaydedilemedi: {exc}") from exc
+
+
+def rounded_rectangle_points(x1, y1, x2, y2, radius, steps=8):
+    radius = min(radius, (x2 - x1) / 2, (y2 - y1) / 2)
+    corners = (
+        (x2 - radius, y1 + radius, -90),
+        (x2 - radius, y2 - radius, 0),
+        (x1 + radius, y2 - radius, 90),
+        (x1 + radius, y1 + radius, 180),
+    )
+    points = []
+    for center_x, center_y, start_angle in corners:
+        for step in range(steps + 1):
+            angle = (start_angle + step * 90 / steps) * 3.141592653589793 / 180
+            points.extend((
+                center_x + radius * math.cos(angle),
+                center_y + radius * math.sin(angle),
+            ))
+    return points
+
+
+class RoundedPanel(tk.Canvas):
+    def __init__(self, master, fill, background, height=None, radius=18, inset=12):
+        options = {
+            "background": background,
+            "highlightthickness": 0,
+            "borderwidth": 0,
+        }
+        if height is not None:
+            options["height"] = height
+        super().__init__(master, **options)
+        self.fill = fill
+        self.radius = radius
+        self.inset = inset
+        self.inner = tk.Frame(self, background=fill, borderwidth=0)
+        self.window_id = self.create_window(0, 0, anchor="nw", window=self.inner)
+        self.bind("<Configure>", self.redraw)
+
+    def redraw(self, _event=None):
+        width = self.winfo_width()
+        height = self.winfo_height()
+        if width <= 1 or height <= 1:
+            return
+        self.delete("rounded-panel")
+        self.create_polygon(
+            *rounded_rectangle_points(
+                1,
+                1,
+                width - 1,
+                height - 1,
+                self.radius,
+            ),
+            fill=self.fill,
+            outline=COLORS["panel_border"],
+            width=1,
+            tags="rounded-panel",
+        )
+        self.tag_lower("rounded-panel", self.window_id)
+        self.coords(self.window_id, self.inset, self.inset)
+        self.itemconfigure(
+            self.window_id,
+            width=max(1, width - self.inset * 2),
+            height=max(1, height - self.inset * 2),
+        )
 
 
 class SearchResultsParser(HTMLParser):
@@ -581,55 +710,313 @@ class AssistantApp:
     def __init__(self, root):
         self.root = root
         self.root.title("Çaylak")
-        self.root.geometry("1000x700")
+        self.root.geometry("1180x760")
+        self.root.minsize(860, 600)
+        self.root.configure(background=COLORS["background"])
         self.events = queue.Queue()
         self.busy = False
         self.updating = False
         self.reply_started = False
+        self.pending_is_research = False
+        self.active_conversation_id = None
+        self.history_store_path = conversation_store_path()
+        try:
+            self.conversations = load_conversations(self.history_store_path)
+            self.history_load_error = ""
+        except RuntimeError as exc:
+            self.conversations = []
+            self.history_load_error = str(exc)
+        self._refreshing_sidebar = False
+        self._chat_ids = []
+        self._research_ids = []
+        self.history = [{"role": "system", "content": SYSTEM_PROMPT}]
+        self.last_response = ""
 
-        top = tk.Frame(root)
-        top.pack(fill="x", padx=10, pady=8)
-        tk.Label(top, text="Model:").pack(side="left")
+        layout = tk.Frame(root, background=COLORS["background"])
+        layout.pack(fill="both", expand=True)
+        self.sidebar = tk.Frame(
+            layout,
+            width=248,
+            background=COLORS["sidebar"],
+            padx=14,
+            pady=16,
+        )
+        self.sidebar.pack(side="left", fill="y")
+        self.sidebar.pack_propagate(False)
+
+        tk.Label(
+            self.sidebar,
+            text="Çaylak",
+            font=("Segoe UI", 18, "bold"),
+            foreground=COLORS["text"],
+            background=COLORS["sidebar"],
+            anchor="w",
+        ).pack(fill="x", pady=(2, 14))
+        self.new_chat_button = tk.Button(
+            self.sidebar,
+            text="Yeni sohbet  +",
+            command=self.new_chat,
+            anchor="w",
+            padx=12,
+            pady=9,
+            relief="flat",
+            borderwidth=0,
+            background="#263354",
+            foreground=COLORS["text"],
+            activebackground="#34446C",
+            activeforeground=COLORS["text"],
+            cursor="hand2",
+        )
+        self.new_chat_button.pack(fill="x", pady=(0, 20))
+        tk.Label(
+            self.sidebar,
+            text="SOHBETLER",
+            font=("Segoe UI", 8, "bold"),
+            foreground=COLORS["muted"],
+            background=COLORS["sidebar"],
+            anchor="w",
+        ).pack(fill="x", pady=(0, 6))
+        self.chat_listbox = tk.Listbox(
+            self.sidebar,
+            height=8,
+            activestyle="none",
+            selectmode="browse",
+            exportselection=False,
+            relief="flat",
+            borderwidth=0,
+            highlightthickness=0,
+            background=COLORS["sidebar"],
+            foreground=COLORS["text"],
+            selectbackground="#2D3A59",
+            selectforeground="#FFFFFF",
+            font=("Segoe UI", 9),
+        )
+        self.chat_listbox.pack(fill="both", expand=True)
+        self.chat_listbox.bind("<<ListboxSelect>>", self.open_selected_chat)
+        tk.Label(
+            self.sidebar,
+            text="ARAŞTIRMALAR",
+            font=("Segoe UI", 8, "bold"),
+            foreground=COLORS["muted"],
+            background=COLORS["sidebar"],
+            anchor="w",
+        ).pack(fill="x", pady=(16, 6))
+        self.research_listbox = tk.Listbox(
+            self.sidebar,
+            height=7,
+            activestyle="none",
+            selectmode="browse",
+            exportselection=False,
+            relief="flat",
+            borderwidth=0,
+            highlightthickness=0,
+            background=COLORS["sidebar"],
+            foreground=COLORS["text"],
+            selectbackground="#2D3A59",
+            selectforeground="#FFFFFF",
+            font=("Segoe UI", 9),
+        )
+        self.research_listbox.pack(fill="both", expand=True)
+        self.research_listbox.bind("<<ListboxSelect>>", self.open_selected_research)
+
+        self.workspace = tk.Frame(layout, background=COLORS["background"])
+        self.workspace.pack(side="left", fill="both", expand=True, padx=22, pady=16)
+        top = tk.Frame(self.workspace, background=COLORS["background"])
+        top.pack(fill="x", pady=(0, 12))
+        tk.Label(
+            top,
+            text="Model",
+            foreground=COLORS["muted"],
+            background=COLORS["background"],
+            font=("Segoe UI", 9),
+        ).pack(side="left")
         self.model_var = tk.StringVar(value=MODEL)
-        tk.Entry(top, textvariable=self.model_var, width=32).pack(side="left", padx=6)
-        tk.Button(top, text="Klasör Seç", command=self.choose_folder).pack(side="right")
+        tk.Entry(
+            top,
+            textvariable=self.model_var,
+            width=24,
+            relief="flat",
+            borderwidth=0,
+            background=COLORS["panel"],
+            foreground=COLORS["text"],
+            insertbackground=COLORS["text"],
+            font=("Segoe UI", 9),
+        ).pack(side="left", padx=(8, 14), ipady=7)
+        self.folder_button = tk.Button(
+            top,
+            text="Klasör seç",
+            command=self.choose_folder,
+            relief="flat",
+            borderwidth=0,
+            background=COLORS["panel"],
+            foreground=COLORS["text"],
+            activebackground="#26334A",
+            activeforeground=COLORS["text"],
+            padx=10,
+            pady=7,
+            cursor="hand2",
+        )
+        self.folder_button.pack(side="right", padx=(8, 0))
         self.folder_var = tk.StringVar(value=str(BASE_DIR))
-        tk.Label(top, textvariable=self.folder_var).pack(side="right", padx=8)
+        tk.Label(
+            top,
+            textvariable=self.folder_var,
+            foreground=COLORS["muted"],
+            background=COLORS["background"],
+            font=("Segoe UI", 8),
+            anchor="e",
+        ).pack(side="right", padx=4)
         self.save_button = tk.Button(
             top,
             text="Yanıtı Kaydet",
             command=self.save_last_response,
             state="disabled",
+            relief="flat",
+            borderwidth=0,
+            background=COLORS["panel"],
+            foreground=COLORS["text"],
+            activebackground="#26334A",
+            activeforeground=COLORS["text"],
+            padx=10,
+            pady=7,
+            cursor="hand2",
         )
-        self.save_button.pack(side="right", padx=(0, 8))
+        self.save_button.pack(side="right", padx=(8, 0))
 
-        self.update_frame = tk.Frame(root)
-        self.update_label = tk.Label(self.update_frame, anchor="w")
+        self.update_frame = tk.Frame(
+            self.workspace,
+            background="#202B47",
+            padx=12,
+            pady=8,
+        )
+        self.update_label = tk.Label(
+            self.update_frame,
+            anchor="w",
+            foreground=COLORS["text"],
+            background="#202B47",
+        )
         self.update_label.pack(side="left", fill="x", expand=True)
         self.update_button = tk.Button(
             self.update_frame,
             text="Güncelle ve yeniden başlat",
             command=self.start_update,
+            relief="flat",
+            borderwidth=0,
+            background="#5865D8",
+            foreground="#FFFFFF",
+            activebackground="#6E7BF0",
+            activeforeground="#FFFFFF",
+            padx=12,
+            pady=7,
+            cursor="hand2",
         )
         self.update_button.pack(side="right")
 
-        self.output = scrolledtext.ScrolledText(root, wrap="word", font=("Segoe UI", 11))
-        self.output.pack(fill="both", expand=True, padx=10, pady=(0, 8))
+        self.output_panel = RoundedPanel(
+            self.workspace,
+            fill=COLORS["panel"],
+            background=COLORS["background"],
+            radius=20,
+            inset=12,
+        )
+        self.output_panel.pack(fill="both", expand=True, pady=(0, 12))
+        self.output = scrolledtext.ScrolledText(
+            self.output_panel.inner,
+            wrap="word",
+            font=("Segoe UI", 11),
+            background=COLORS["panel"],
+            foreground=COLORS["text"],
+            insertbackground=COLORS["text"],
+            selectbackground="#354466",
+            selectforeground="#FFFFFF",
+            relief="flat",
+            borderwidth=0,
+            padx=14,
+            pady=12,
+            spacing1=5,
+            spacing3=7,
+        )
+        self.output.pack(fill="both", expand=True)
+        self.output.vbar.configure(
+            background=COLORS["panel"],
+            activebackground="#33415D",
+            troughcolor=COLORS["panel"],
+            borderwidth=0,
+            highlightthickness=0,
+        )
+        self.output.tag_configure(
+            "user_label",
+            foreground=COLORS["user"],
+            font=("Segoe UI", 10, "bold"),
+            spacing1=10,
+        )
+        self.output.tag_configure(
+            "assistant_label",
+            foreground=COLORS["accent"],
+            font=("Segoe UI", 10, "bold"),
+            spacing1=10,
+        )
+        self.output.tag_configure("error", foreground=COLORS["error"])
         self.output.config(state="disabled")
 
-        bottom = tk.Frame(root)
-        bottom.pack(fill="x", padx=10, pady=(0, 10))
-        self.input = tk.Text(bottom, height=4, font=("Segoe UI", 11))
+        self.input_panel = RoundedPanel(
+            self.workspace,
+            fill=COLORS["input"],
+            background=COLORS["background"],
+            height=116,
+            radius=18,
+            inset=10,
+        )
+        self.input_panel.pack(fill="x", pady=(0, 8))
+        bottom = tk.Frame(self.input_panel.inner, background=COLORS["input"])
+        bottom.pack(fill="both", expand=True)
+        self.input = tk.Text(
+            bottom,
+            height=3,
+            font=("Segoe UI", 11),
+            background=COLORS["input"],
+            foreground=COLORS["text"],
+            insertbackground=COLORS["text"],
+            selectbackground="#354466",
+            selectforeground="#FFFFFF",
+            relief="flat",
+            borderwidth=0,
+            padx=8,
+            pady=8,
+            wrap="word",
+        )
         self.input.pack(side="left", fill="both", expand=True)
         self.input.bind("<Return>", self.send_on_enter)
         self.input.bind("<Shift-Return>", self.insert_newline)
-        self.send_button = tk.Button(bottom, text="Gönder", command=self.send, width=12)
+        self.send_button = tk.Button(
+            bottom,
+            text="Gönder",
+            command=self.send,
+            width=12,
+            relief="flat",
+            borderwidth=0,
+            background="#5865D8",
+            foreground="#FFFFFF",
+            activebackground="#6E7BF0",
+            activeforeground="#FFFFFF",
+            cursor="hand2",
+        )
         self.send_button.pack(side="right", padx=(8, 0), fill="y")
-        self.status = tk.StringVar(value="Hazır. Güncel bilgi ve arama gerektiren istekler otomatik araştırılır.")
-        tk.Label(root, textvariable=self.status, anchor="w").pack(fill="x", padx=12, pady=(0, 6))
+        self.status = tk.StringVar(
+            value="Hazır. Güncel bilgi ve arama gerektiren istekler otomatik araştırılır."
+        )
+        tk.Label(
+            self.workspace,
+            textvariable=self.status,
+            anchor="w",
+            foreground=COLORS["muted"],
+            background=COLORS["background"],
+            font=("Segoe UI", 8),
+        ).pack(fill="x", padx=4)
 
-        self.history = [{"role": "system", "content": SYSTEM_PROMPT}]
-        self.last_response = ""
+        self._refresh_history_lists()
+        if self.history_load_error:
+            self.status.set(self.history_load_error)
         self.root.after(50, self.process_events)
         threading.Thread(target=self.check_for_updates, daemon=True).start()
 
@@ -670,6 +1057,143 @@ class AssistantApp:
         self.output.see("end")
         self.output.config(state="disabled")
 
+    def append_tagged(self, text, tag):
+        self.output.config(state="normal")
+        self.output.insert("end", text, tag)
+        self.output.see("end")
+        self.output.config(state="disabled")
+
+    def append_message(self, role, content):
+        label = "Sen" if role == "user" else "Çaylak"
+        tag = "user_label" if role == "user" else "assistant_label"
+        self.append_tagged(f"{label}\n", tag)
+        self.append(content.rstrip() + "\n\n")
+
+    def clear_output(self):
+        self.output.config(state="normal")
+        self.output.delete("1.0", "end")
+        self.output.config(state="disabled")
+
+    def _refresh_history_lists(self):
+        self._refreshing_sidebar = True
+        self.chat_listbox.delete(0, "end")
+        self.research_listbox.delete(0, "end")
+        self._chat_ids = []
+        self._research_ids = []
+        conversations = sorted(
+            self.conversations,
+            key=lambda item: item.get("updated_at", ""),
+            reverse=True,
+        )
+        for conversation in conversations:
+            title = conversation.get("title", "Yeni sohbet").replace("\n", " ").strip()
+            display_title = title[:32] + ("..." if len(title) > 32 else "")
+            self.chat_listbox.insert("end", display_title or "Yeni sohbet")
+            self._chat_ids.append(conversation["id"])
+            if any(
+                message.get("research")
+                for message in conversation.get("messages", [])
+                if isinstance(message, dict)
+            ):
+                self.research_listbox.insert("end", display_title or "Yeni araştırma")
+                self._research_ids.append(conversation["id"])
+        self._refreshing_sidebar = False
+
+    def open_selected_chat(self, _event=None):
+        if self._refreshing_sidebar:
+            return
+        selection = self.chat_listbox.curselection()
+        if selection and selection[0] < len(self._chat_ids):
+            self.load_conversation(self._chat_ids[selection[0]])
+
+    def open_selected_research(self, _event=None):
+        if self._refreshing_sidebar:
+            return
+        selection = self.research_listbox.curselection()
+        if selection and selection[0] < len(self._research_ids):
+            self.load_conversation(self._research_ids[selection[0]])
+
+    def load_conversation(self, conversation_id):
+        if self.busy or self.updating:
+            self.status.set("Önce devam eden işlemin tamamlanmasını bekleyin.")
+            return
+        conversation = next(
+            (item for item in self.conversations if item["id"] == conversation_id),
+            None,
+        )
+        if conversation is None:
+            return
+        self.active_conversation_id = conversation_id
+        self.history = [{"role": "system", "content": SYSTEM_PROMPT}]
+        self.clear_output()
+        self.last_response = ""
+        for message in conversation["messages"]:
+            role = message.get("role")
+            content = message.get("content")
+            if role not in ("user", "assistant") or not isinstance(content, str):
+                continue
+            self.append_message(role, content)
+            self.history.append({"role": role, "content": content})
+            if role == "assistant":
+                self.last_response = content
+        self.save_button.config(
+            state="normal" if self.last_response else "disabled"
+        )
+        self.status.set("Araştırma geçmişi açıldı." if any(
+            message.get("research")
+            for message in conversation["messages"]
+            if isinstance(message, dict)
+        ) else "Sohbet geçmişi açıldı.")
+
+    def new_chat(self):
+        if self.busy or self.updating:
+            self.status.set("Önce devam eden işlemin tamamlanmasını bekleyin.")
+            return
+        self.active_conversation_id = None
+        self.history = [{"role": "system", "content": SYSTEM_PROMPT}]
+        self.last_response = ""
+        self.clear_output()
+        self.save_button.config(state="disabled")
+        self.chat_listbox.selection_clear(0, "end")
+        self.research_listbox.selection_clear(0, "end")
+        self.status.set("Yeni sohbet hazır.")
+        self.input.focus_set()
+
+    def save_completed_turn(self, prompt, reply, is_research):
+        conversation = next(
+            (
+                item for item in self.conversations
+                if item["id"] == self.active_conversation_id
+            ),
+            None,
+        )
+        now = datetime.now(timezone.utc).isoformat()
+        if conversation is None:
+            title = prompt.splitlines()[0].strip()[:80] or "Yeni sohbet"
+            conversation = {
+                "id": uuid.uuid4().hex,
+                "title": title,
+                "created_at": now,
+                "updated_at": now,
+                "messages": [],
+            }
+            self.conversations.insert(0, conversation)
+            self.active_conversation_id = conversation["id"]
+        conversation["messages"].extend([
+            {"role": "user", "content": prompt, "research": is_research},
+            {"role": "assistant", "content": reply},
+        ])
+        conversation["updated_at"] = now
+        save_conversations(self.history_store_path, self.conversations)
+        self._refresh_history_lists()
+        if self.active_conversation_id in self._chat_ids:
+            index = self._chat_ids.index(self.active_conversation_id)
+            self.chat_listbox.selection_set(index)
+            self.chat_listbox.see(index)
+        if self.active_conversation_id in self._research_ids:
+            index = self._research_ids.index(self.active_conversation_id)
+            self.research_listbox.selection_set(index)
+
     def send(self):
         if self.busy or self.updating:
             return
@@ -677,9 +1201,10 @@ class AssistantApp:
         if not prompt:
             return
         self.input.delete("1.0", "end")
-        self.append(f"\nSen: {prompt}\n")
+        self.append_message("user", prompt)
         model = self.model_var.get().strip() or MODEL
         search_enabled = needs_web_research(prompt)
+        self.pending_is_research = search_enabled
         self.busy = True
         self.reply_started = False
         self.send_button.config(state="disabled")
@@ -1114,7 +1639,7 @@ class AssistantApp:
             if not pending_chunks:
                 return
             if not self.reply_started:
-                self.append("\nAsistan: ")
+                self.append_tagged("\nÇaylak\n", "assistant_label")
                 self.reply_started = True
                 self.status.set("Yanıt yazılıyor...")
             self.append("".join(pending_chunks))
@@ -1136,11 +1661,20 @@ class AssistantApp:
                     self.history.append({"role": "user", "content": user_content})
                     self.history.append({"role": "assistant", "content": reply})
                     self.append("\n")
-                    self.status.set("Hazır.")
+                    try:
+                        self.save_completed_turn(
+                            user_content,
+                            reply,
+                            self.pending_is_research,
+                        )
+                    except RuntimeError as exc:
+                        self.status.set(str(exc))
+                    else:
+                        self.status.set("Hazır.")
                     self.busy = False
                     self.send_button.config(state="normal")
                 elif event_type == "error":
-                    self.append(f"\n\n{value}\n")
+                    self.append_tagged(f"\n\n{value}\n", "error")
                     self.status.set("Yanıt alınamadı. Hata ayrıntısı yukarıda.")
                     self.busy = False
                     self.send_button.config(state="normal")
@@ -1151,9 +1685,8 @@ class AssistantApp:
                     )
                     self.update_frame.pack(
                         fill="x",
-                        padx=10,
                         pady=(0, 8),
-                        before=self.output,
+                        before=self.output_panel,
                     )
                 elif event_type == "update_check_error":
                     if not self.busy and not self.updating:

@@ -13,8 +13,11 @@ from app import (
     ensure_ollama_ready,
     extract_direct_urls,
     extract_vehicle_listings,
+    load_conversations,
     model_generation_options,
     needs_web_research,
+    rounded_rectangle_points,
+    save_conversations,
     save_response_file,
 )
 from updater import (
@@ -135,6 +138,7 @@ class LocalAppSupportTests(unittest.TestCase):
         app.events.put(("chunk", "!"))
         app.events.put(("done", ("Selam", "Merhaba!")))
         app.reply_started = False
+        app.append_tagged = Mock()
         app.save_button = Mock()
         app.history = []
         app.append = Mock()
@@ -142,11 +146,67 @@ class LocalAppSupportTests(unittest.TestCase):
         app.busy = True
         app.send_button = Mock()
         app.root = Mock()
+        app.output = Mock()
+        app.save_completed_turn = Mock()
+        app.pending_is_research = False
 
         app.process_events()
 
-        self.assertEqual(app.append.call_args_list[1].args, ("Merhaba!",))
+        self.assertIn(
+            ("Merhaba!",),
+            [call.args for call in app.append.call_args_list],
+        )
         self.assertEqual(len([call for call in app.append.call_args_list if call.args == ("Merhaba!",)]), 1)
+
+    def test_conversation_history_round_trips_research_metadata(self):
+        history = [{
+            "id": "test-conversation",
+            "title": "Güncel araştırma",
+            "created_at": "2026-01-01T00:00:00+00:00",
+            "updated_at": "2026-01-01T00:00:00+00:00",
+            "messages": [
+                {"role": "user", "content": "Bugün ne oldu?", "research": True},
+                {"role": "assistant", "content": "Kaynaklı yanıt."},
+            ],
+        }]
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "Caylak" / "conversations.json"
+            save_conversations(path, history)
+
+            self.assertEqual(load_conversations(path), history)
+
+    def test_completed_research_turn_is_saved_and_indexed_in_both_lists(self):
+        app = AssistantApp.__new__(AssistantApp)
+        app.conversations = []
+        app.active_conversation_id = None
+        app.chat_listbox = Mock()
+        app.research_listbox = Mock()
+        app._chat_ids = []
+        app._research_ids = []
+        app._refreshing_sidebar = False
+
+        with TemporaryDirectory() as directory:
+            app.history_store_path = Path(directory) / "history.json"
+            app.save_completed_turn("Araştır güncel haberleri", "Kaynaklı yanıt.", True)
+
+            stored = load_conversations(app.history_store_path)
+
+        self.assertEqual(stored[0]["messages"][0]["content"], "Araştır güncel haberleri")
+        self.assertTrue(stored[0]["messages"][0]["research"])
+        self.assertEqual(stored[0]["messages"][1]["content"], "Kaynaklı yanıt.")
+        app.chat_listbox.insert.assert_called_once()
+        app.research_listbox.insert.assert_called_once()
+
+    def test_rounded_rectangle_points_stay_inside_requested_bounds(self):
+        points = rounded_rectangle_points(2, 3, 102, 83, 16)
+        xs = points[0::2]
+        ys = points[1::2]
+
+        self.assertGreater(len(points), 16)
+        self.assertGreaterEqual(min(xs), 2)
+        self.assertLessEqual(max(xs), 102)
+        self.assertGreaterEqual(min(ys), 3)
+        self.assertLessEqual(max(ys), 83)
 
     def test_release_version_and_asset_urls_are_validated(self):
         self.assertEqual(parse_version("v1.2.3"), (1, 2, 3))
