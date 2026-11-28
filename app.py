@@ -21,7 +21,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urljoin, urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 from urllib.error import HTTPError, URLError
-from updater import download_verified_installer, get_latest_update
+from updater import download_verified_installer, get_latest_update, launch_update_helper
 from version import APP_VERSION
 
 BASE_DIR = (
@@ -1253,19 +1253,11 @@ class AssistantApp:
                     ("update_progress", percent)
                 ),
             )
-            subprocess.Popen(
-                [
-                    str(installer),
-                    "/VERYSILENT",
-                    "/SUPPRESSMSGBOXES",
-                    "/NORESTART",
-                    "/SP-",
-                    f"/DIR={BASE_DIR}",
-                ],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            launch_update_helper(
+                installer,
+                BASE_DIR,
+                BASE_DIR / "Çaylak.exe",
+                os.getpid(),
             )
         except (RuntimeError, OSError) as exc:
             if installer:

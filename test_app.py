@@ -26,6 +26,7 @@ from updater import (
     _validate_github_url,
     download_verified_installer,
     get_latest_update,
+    launch_update_helper,
     parse_version,
 )
 
@@ -100,6 +101,28 @@ class DirectWebSourceTests(unittest.TestCase):
 
 
 class LocalAppSupportTests(unittest.TestCase):
+    def test_launches_detached_update_helper_with_install_paths(self):
+        powershell = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
+        with (
+            patch("updater.shutil.which", return_value=powershell),
+            patch("updater.subprocess.Popen") as popen,
+        ):
+            launch_update_helper(
+                Path("C:/Temp/Caylak-Kurulum.exe"),
+                Path("C:/Apps/Caylak"),
+                Path("C:/Apps/Caylak/Çaylak.exe"),
+                4321,
+            )
+
+        command = popen.call_args.args[0]
+        environment = popen.call_args.kwargs["env"]
+        self.assertIn("-EncodedCommand", command)
+        self.assertEqual(environment["CAYLAK_UPDATE_PARENT_PID"], "4321")
+        self.assertEqual(
+            environment["CAYLAK_UPDATE_INSTALL_DIR"],
+            str(Path("C:/Apps/Caylak").resolve()),
+        )
+
     def test_starts_ollama_when_api_is_unavailable(self):
         with (
             patch("app.get_ollama_models", side_effect=[URLError("refused"), {"gemma3:4b"}]),

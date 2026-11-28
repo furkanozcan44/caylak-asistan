@@ -35,4 +35,3 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; IconFilename:
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Description: "{#AppName} uygulamasını başlat"; Flags: postinstall nowait; Check: not WizardSilent
-Filename: "{app}\{#AppExeName}"; Flags: nowait; Check: WizardSilent

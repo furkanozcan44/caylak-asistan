@@ -1,7 +1,10 @@
+import base64
 import hashlib
 import json
+import os
 import re
 import shutil
+import subprocess
 import tempfile
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -20,6 +23,65 @@ ALLOWED_GITHUB_HOSTS = {
     "release-assets.githubusercontent.com",
     "objects.githubusercontent.com",
 }
+_UPDATE_RUNNER_COMMAND = r"""
+$ErrorActionPreference = 'Stop'
+$installer = $env:CAYLAK_UPDATE_INSTALLER
+$installDirectory = $env:CAYLAK_UPDATE_INSTALL_DIR
+$application = $env:CAYLAK_UPDATE_APP
+$parentProcessId = [int]$env:CAYLAK_UPDATE_PARENT_PID
+$logPath = Join-Path $env:APPDATA 'Caylak\update.log'
+
+try {
+    $deadline = [DateTime]::UtcNow.AddSeconds(60)
+    while (Get-Process -Id $parentProcessId -ErrorAction SilentlyContinue) {
+        if ([DateTime]::UtcNow -ge $deadline) {
+            throw 'Timed out waiting for Çaylak to close.'
+        }
+        Start-Sleep -Milliseconds 200
+    }
+
+    $arguments = @(
+        '/VERYSILENT',
+        '/SUPPRESSMSGBOXES',
+        '/NORESTART',
+        '/SP-',
+        ('/DIR="' + $installDirectory + '"')
+    )
+    $setup = Start-Process -FilePath $installer -ArgumentList $arguments `
+        -WorkingDirectory $installDirectory -PassThru -Wait
+    if ($setup.ExitCode -ne 0) {
+        throw "Installer exited with code $($setup.ExitCode)."
+    }
+    if (-not (Test-Path -LiteralPath $application)) {
+        throw 'Çaylak.exe was not found after installation.'
+    }
+
+    Start-Process -FilePath $application -WorkingDirectory $installDirectory
+    Remove-Item -LiteralPath (Split-Path -Parent $installer) -Recurse -Force `
+        -ErrorAction SilentlyContinue
+}
+catch {
+    $message = $_.Exception.Message
+    $logDirectory = Split-Path -Parent $logPath
+    New-Item -ItemType Directory -Path $logDirectory -Force | Out-Null
+    Add-Content -Path $logPath -Value "$(Get-Date -Format o) Update failed: $message"
+    try {
+        Add-Type -AssemblyName System.Windows.Forms
+        [System.Windows.Forms.MessageBox]::Show(
+            "Update failed: $message`nDetails: $logPath",
+            'Çaylak update',
+            [System.Windows.Forms.MessageBoxButtons]::OK,
+            [System.Windows.Forms.MessageBoxIcon]::Error
+        ) | Out-Null
+    }
+    catch {
+        Write-Error $message
+    }
+    if (Test-Path -LiteralPath $application) {
+        Start-Process -FilePath $application -WorkingDirectory $installDirectory
+    }
+}
+"""
 
 
 def parse_version(version):
@@ -179,3 +241,54 @@ def download_verified_installer(release, progress=None):
     except RuntimeError:
         shutil.rmtree(update_dir, ignore_errors=True)
         raise
+
+
+def launch_update_helper(installer_path, install_directory, application_path, parent_pid):
+    powershell = shutil.which("powershell.exe")
+    if powershell is None:
+        powershell = str(
+            Path(os.environ.get("SystemRoot", r"C:\Windows"))
+            / "System32"
+            / "WindowsPowerShell"
+            / "v1.0"
+            / "powershell.exe"
+        )
+    if not Path(powershell).is_file():
+        raise RuntimeError("Windows PowerShell bulunamadı; güncelleme başlatılamadı.")
+
+    environment = os.environ.copy()
+    environment.update(
+        {
+            "CAYLAK_UPDATE_INSTALLER": str(Path(installer_path).resolve()),
+            "CAYLAK_UPDATE_INSTALL_DIR": str(Path(install_directory).resolve()),
+            "CAYLAK_UPDATE_APP": str(Path(application_path).resolve()),
+            "CAYLAK_UPDATE_PARENT_PID": str(parent_pid),
+        }
+    )
+    encoded_command = base64.b64encode(
+        _UPDATE_RUNNER_COMMAND.encode("utf-16le")
+    ).decode("ascii")
+    creation_flags = (
+        getattr(subprocess, "DETACHED_PROCESS", 0)
+        | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    )
+    try:
+        subprocess.Popen(
+            [
+                powershell,
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-WindowStyle",
+                "Hidden",
+                "-EncodedCommand",
+                encoded_command,
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=environment,
+            creationflags=creation_flags,
+        )
+    except OSError as exc:
+        raise RuntimeError(f"Güncelleme yardımcısı başlatılamadı: {exc}") from exc
