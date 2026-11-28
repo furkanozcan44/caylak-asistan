@@ -16,7 +16,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from html.parser import HTMLParser
-from tkinter import filedialog, messagebox, scrolledtext
+from tkinter import messagebox, scrolledtext
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urljoin, urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
@@ -824,68 +824,6 @@ class AssistantApp:
 
         self.workspace = tk.Frame(layout, background=COLORS["background"])
         self.workspace.pack(side="left", fill="both", expand=True, padx=22, pady=16)
-        top = tk.Frame(self.workspace, background=COLORS["background"])
-        top.pack(fill="x", pady=(0, 12))
-        tk.Label(
-            top,
-            text="Model",
-            foreground=COLORS["muted"],
-            background=COLORS["background"],
-            font=("Segoe UI", 9),
-        ).pack(side="left")
-        self.model_var = tk.StringVar(value=MODEL)
-        tk.Entry(
-            top,
-            textvariable=self.model_var,
-            width=24,
-            relief="flat",
-            borderwidth=0,
-            background=COLORS["panel"],
-            foreground=COLORS["text"],
-            insertbackground=COLORS["text"],
-            font=("Segoe UI", 9),
-        ).pack(side="left", padx=(8, 14), ipady=7)
-        self.folder_button = tk.Button(
-            top,
-            text="Klasör seç",
-            command=self.choose_folder,
-            relief="flat",
-            borderwidth=0,
-            background=COLORS["panel"],
-            foreground=COLORS["text"],
-            activebackground="#26334A",
-            activeforeground=COLORS["text"],
-            padx=10,
-            pady=7,
-            cursor="hand2",
-        )
-        self.folder_button.pack(side="right", padx=(8, 0))
-        self.folder_var = tk.StringVar(value=str(BASE_DIR))
-        tk.Label(
-            top,
-            textvariable=self.folder_var,
-            foreground=COLORS["muted"],
-            background=COLORS["background"],
-            font=("Segoe UI", 8),
-            anchor="e",
-        ).pack(side="right", padx=4)
-        self.save_button = tk.Button(
-            top,
-            text="Yanıtı Kaydet",
-            command=self.save_last_response,
-            state="disabled",
-            relief="flat",
-            borderwidth=0,
-            background=COLORS["panel"],
-            foreground=COLORS["text"],
-            activebackground="#26334A",
-            activeforeground=COLORS["text"],
-            padx=10,
-            pady=7,
-            cursor="hand2",
-        )
-        self.save_button.pack(side="right", padx=(8, 0))
-
         self.update_frame = tk.Frame(
             self.workspace,
             background="#202B47",
@@ -1031,29 +969,6 @@ class AssistantApp:
         self.input.insert("insert", "\n")
         return "break"
 
-    def choose_folder(self):
-        folder = filedialog.askdirectory(initialdir=self.folder_var.get())
-        if folder:
-            self.folder_var.set(folder)
-
-    def save_last_response(self):
-        if not self.last_response:
-            return
-        path = filedialog.asksaveasfilename(
-            initialdir=self.folder_var.get(),
-            initialfile="yanit.txt",
-            defaultextension=".txt",
-            filetypes=(("Metin dosyası", "*.txt"), ("Tüm dosyalar", "*.*")),
-        )
-        if not path:
-            return
-        try:
-            save_response_file(path, self.last_response)
-        except OSError as exc:
-            messagebox.showerror("Kaydetme hatası", f"Yanıt dosyaya kaydedilemedi:\n{exc}")
-            return
-        self.status.set(f"Yanıt kaydedildi: {path}")
-
     def append(self, text):
         self.output.config(state="normal")
         self.output.insert("end", text)
@@ -1139,9 +1054,6 @@ class AssistantApp:
             self.history.append({"role": role, "content": content})
             if role == "assistant":
                 self.last_response = content
-        self.save_button.config(
-            state="normal" if self.last_response else "disabled"
-        )
         self.status.set("Araştırma geçmişi açıldı." if any(
             message.get("research")
             for message in conversation["messages"]
@@ -1156,7 +1068,6 @@ class AssistantApp:
         self.history = [{"role": "system", "content": SYSTEM_PROMPT}]
         self.last_response = ""
         self.clear_output()
-        self.save_button.config(state="disabled")
         self.chat_listbox.selection_clear(0, "end")
         self.research_listbox.selection_clear(0, "end")
         self.status.set("Yeni sohbet hazır.")
@@ -1205,7 +1116,7 @@ class AssistantApp:
             return
         self.input.delete("1.0", "end")
         self.append_message("user", prompt)
-        model = self.model_var.get().strip() or MODEL
+        model = MODEL
         search_enabled = needs_web_research(prompt)
         self.pending_is_research = search_enabled
         self.busy = True
@@ -1652,7 +1563,6 @@ class AssistantApp:
                 elif event_type == "done":
                     user_content, reply = value
                     self.last_response = reply
-                    self.save_button.config(state="normal")
                     self.history.append({"role": "user", "content": user_content})
                     self.history.append({"role": "assistant", "content": reply})
                     self.append("\n")

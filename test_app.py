@@ -162,7 +162,6 @@ class LocalAppSupportTests(unittest.TestCase):
         app.events.put(("done", ("Selam", "Merhaba!")))
         app.reply_started = False
         app.append_tagged = Mock()
-        app.save_button = Mock()
         app.history = []
         app.append = Mock()
         app.status = Mock()
