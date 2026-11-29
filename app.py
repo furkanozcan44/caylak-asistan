@@ -1023,16 +1023,16 @@ class AssistantApp:
             self.workspace,
             fill=COLORS["input"],
             background=COLORS["background"],
-            height=116,
+            height=86,
             radius=18,
-            inset=10,
+            inset=8,
         )
         self.input_panel.pack(fill="x", pady=(0, 8))
         bottom = tk.Frame(self.input_panel.inner, background=COLORS["input"])
         bottom.pack(fill="both", expand=True)
         self.input = tk.Text(
             bottom,
-            height=3,
+            height=2,
             font=("Segoe UI", 11),
             background=COLORS["input"],
             foreground=COLORS["text"],
@@ -1042,7 +1042,7 @@ class AssistantApp:
             relief="flat",
             borderwidth=0,
             padx=8,
-            pady=8,
+            pady=5,
             wrap="word",
         )
         self.input.pack(side="left", fill="both", expand=True)
@@ -1050,18 +1050,22 @@ class AssistantApp:
         self.input.bind("<Shift-Return>", self.insert_newline)
         self.send_button = tk.Button(
             bottom,
-            text="Gönder",
+            text="↑",
             command=self.send,
-            width=12,
+            width=3,
+            height=1,
+            font=("Segoe UI", 14, "bold"),
             relief="flat",
             borderwidth=0,
             background="#5865D8",
             foreground="#FFFFFF",
             activebackground="#6E7BF0",
             activeforeground="#FFFFFF",
+            padx=0,
+            pady=2,
             cursor="hand2",
         )
-        self.send_button.pack(side="right", padx=(8, 0), fill="y")
+        self.send_button.pack(side="right", padx=(8, 0), pady=4)
         self.status = tk.StringVar(
             value="Hazır. Güncel bilgi ve arama gerektiren istekler otomatik araştırılır."
         )
