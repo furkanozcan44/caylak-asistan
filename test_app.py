@@ -121,6 +121,19 @@ class LocalAppSupportTests(unittest.TestCase):
         self.assertEqual(payload["contents"][1]["role"], "model")
         self.assertNotIn("test-secret", json.dumps(payload))
 
+    def test_builds_gemini_url_for_configured_model(self):
+        with (
+            patch("app.GEMINI_API_KEY", "test-secret"),
+            patch("app.GEMINI_MODEL", "gemini-3.8-flash"),
+        ):
+            url = gemini_url(stream=True)
+
+        self.assertEqual(
+            url,
+            "https://generativelanguage.googleapis.com/v1beta/models/"
+            "gemini-3.8-flash:streamGenerateContent?key=test-secret&alt=sse",
+        )
+
     @unittest.skipUnless(os.name == "nt", "Windows mutex behavior")
     def test_only_one_process_can_acquire_the_app_mutex(self):
         mutex_name = f"Local\\Caylak-Test-{os.getpid()}"
