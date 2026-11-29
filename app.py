@@ -760,6 +760,15 @@ def needs_web_research(prompt):
     return any(term in normalized for term in VEHICLE_TERMS)
 
 
+def quick_greeting_reply(prompt):
+    normalized = prompt.casefold()
+    if "teşekkür" in normalized or "sağ ol" in normalized:
+        return "Rica ederim! Başka bir konuda yardımcı olabilir miyim?"
+    if "nasılsın" in normalized or "naber" in normalized:
+        return "İyiyim, teşekkürler! Sana nasıl yardımcı olabilirim?"
+    return "Selam! Sana nasıl yardımcı olabilirim?"
+
+
 def extract_direct_urls(text):
     urls = []
     for match in DIRECT_URL_PATTERN.finditer(text):
@@ -1206,6 +1215,13 @@ class AssistantApp:
             return
         self.input.delete("1.0", "end")
         self.append_message("user", prompt)
+        if GREETING_PATTERN.fullmatch(prompt.casefold()):
+            self.pending_is_research = False
+            self.busy = True
+            self.reply_started = False
+            self.send_button.config(state="disabled")
+            self.events.put(("done", (prompt, quick_greeting_reply(prompt))))
+            return
         model = GEMINI_MODEL
         search_enabled = needs_web_research(prompt)
         self.pending_is_research = search_enabled

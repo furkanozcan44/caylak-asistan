@@ -20,6 +20,7 @@ from app import (
     load_conversations,
     model_generation_options,
     needs_web_research,
+    quick_greeting_reply,
     rounded_rectangle_points,
     save_conversations,
     save_response_file,
@@ -105,6 +106,25 @@ class DirectWebSourceTests(unittest.TestCase):
 
 
 class LocalAppSupportTests(unittest.TestCase):
+    def test_simple_greeting_uses_local_reply_without_starting_gemini_request(self):
+        app = AssistantApp.__new__(AssistantApp)
+        app.busy = False
+        app.updating = False
+        app.input = Mock()
+        app.input.get.return_value = "Selam!"
+        app.append_message = Mock()
+        app.send_button = Mock()
+        app.events = Queue()
+
+        with patch("app.threading.Thread") as thread:
+            app.send()
+
+        thread.assert_not_called()
+        self.assertEqual(
+            app.events.get_nowait(),
+            ("done", ("Selam!", quick_greeting_reply("Selam!"))),
+        )
+
     def test_builds_gemini_request_without_sending_a_key_in_payload(self):
         with patch("app.GEMINI_API_KEY", "test-secret"):
             payload = build_gemini_request([
