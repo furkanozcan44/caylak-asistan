@@ -162,25 +162,35 @@ class LocalAppSupportTests(unittest.TestCase):
 
     def test_launches_detached_update_helper_with_install_paths(self):
         powershell = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
-        with (
-            patch("updater.shutil.which", return_value=powershell),
-            patch("updater.subprocess.Popen") as popen,
-        ):
-            launch_update_helper(
-                Path("C:/Temp/Caylak-Kurulum.exe"),
-                Path("C:/Apps/Caylak"),
-                Path("C:/Apps/Caylak/Çaylak.exe"),
-                4321,
-            )
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            install_directory = root / "Caylak App"
+            install_directory.mkdir()
+            installer = root / "Caylak-Kurulum.exe"
+            installer.write_bytes(b"test installer")
+            with (
+                patch("updater.shutil.which", return_value=powershell),
+                patch("updater.subprocess.Popen") as popen,
+                patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}),
+            ):
+                launch_update_helper(
+                    installer,
+                    install_directory,
+                    install_directory / "Çaylak.exe",
+                    4321,
+                )
 
-        command = popen.call_args.args[0]
-        environment = popen.call_args.kwargs["env"]
-        self.assertIn("-EncodedCommand", command)
-        self.assertEqual(environment["CAYLAK_UPDATE_PARENT_PID"], "4321")
-        self.assertEqual(
-            environment["CAYLAK_UPDATE_INSTALL_DIR"],
-            str(Path("C:/Apps/Caylak").resolve()),
-        )
+            command = popen.call_args.args[0]
+            environment = popen.call_args.kwargs["env"]
+            helper_script = Path(command[command.index("-File") + 1])
+            script_text = helper_script.read_text(encoding="utf-8-sig")
+            self.assertIn("-File", command)
+            self.assertNotIn("-EncodedCommand", command)
+            self.assertIn("Installer completed successfully.", script_text)
+            self.assertIn(str(installer.resolve()), command)
+            self.assertIn(str(install_directory.resolve()), command)
+            self.assertEqual(environment["GEMINI_API_KEY"], "test-key")
+            self.assertNotIn("CAYLAK_UPDATE_PARENT_PID", environment)
 
     def test_starts_ollama_when_api_is_unavailable(self):
         with (

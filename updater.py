@@ -1,4 +1,3 @@
-import base64
 import hashlib
 import json
 import os
@@ -23,47 +22,48 @@ ALLOWED_GITHUB_HOSTS = {
     "release-assets.githubusercontent.com",
     "objects.githubusercontent.com",
 }
-_UPDATE_RUNNER_COMMAND = r"""
+_UPDATE_RUNNER_SCRIPT = r"""
+param(
+    [Parameter(Mandatory = $true)][string]$Installer,
+    [Parameter(Mandatory = $true)][string]$InstallDirectory,
+    [Parameter(Mandatory = $true)][string]$Application,
+    [Parameter(Mandatory = $true)][int]$ParentProcessId
+)
+
 $ErrorActionPreference = 'Stop'
-$installer = $env:CAYLAK_UPDATE_INSTALLER
-$installDirectory = $env:CAYLAK_UPDATE_INSTALL_DIR
-$application = $env:CAYLAK_UPDATE_APP
-$parentProcessId = [int]$env:CAYLAK_UPDATE_PARENT_PID
 $logPath = Join-Path $env:APPDATA 'Caylak\update.log'
+$logDirectory = Split-Path -Parent $logPath
+New-Item -ItemType Directory -Path $logDirectory -Force | Out-Null
+Add-Content -Path $logPath -Value "$(Get-Date -Format o) Update helper started."
 
 try {
     $deadline = [DateTime]::UtcNow.AddSeconds(60)
-    while (Get-Process -Id $parentProcessId -ErrorAction SilentlyContinue) {
+    while (Get-Process -Id $ParentProcessId -ErrorAction SilentlyContinue) {
         if ([DateTime]::UtcNow -ge $deadline) {
             throw 'Timed out waiting for Çaylak to close.'
         }
         Start-Sleep -Milliseconds 200
     }
+    Add-Content -Path $logPath -Value "$(Get-Date -Format o) Çaylak closed; starting installer."
 
-    $arguments = @(
-        '/VERYSILENT',
-        '/SUPPRESSMSGBOXES',
-        '/NORESTART',
-        '/SP-',
-        ('/DIR="' + $installDirectory + '"')
-    )
-    $setup = Start-Process -FilePath $installer -ArgumentList $arguments `
-        -WorkingDirectory $installDirectory -PassThru -Wait
+    $arguments = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /DIR="' + $InstallDirectory + '"'
+    $setup = Start-Process -FilePath $Installer -ArgumentList $arguments `
+        -WorkingDirectory $InstallDirectory -PassThru -Wait
     if ($setup.ExitCode -ne 0) {
         throw "Installer exited with code $($setup.ExitCode)."
     }
-    if (-not (Test-Path -LiteralPath $application)) {
+    Add-Content -Path $logPath -Value "$(Get-Date -Format o) Installer completed successfully."
+    if (-not (Test-Path -LiteralPath $Application)) {
         throw 'Çaylak.exe was not found after installation.'
     }
 
-    Start-Process -FilePath $application -WorkingDirectory $installDirectory
-    Remove-Item -LiteralPath (Split-Path -Parent $installer) -Recurse -Force `
+    Start-Process -FilePath $Application -WorkingDirectory $InstallDirectory
+    Add-Content -Path $logPath -Value "$(Get-Date -Format o) Çaylak restarted."
+    Remove-Item -LiteralPath (Split-Path -Parent $Installer) -Recurse -Force `
         -ErrorAction SilentlyContinue
 }
 catch {
     $message = $_.Exception.Message
-    $logDirectory = Split-Path -Parent $logPath
-    New-Item -ItemType Directory -Path $logDirectory -Force | Out-Null
     Add-Content -Path $logPath -Value "$(Get-Date -Format o) Update failed: $message"
     try {
         Add-Type -AssemblyName System.Windows.Forms
@@ -77,8 +77,8 @@ catch {
     catch {
         Write-Error $message
     }
-    if (Test-Path -LiteralPath $application) {
-        Start-Process -FilePath $application -WorkingDirectory $installDirectory
+    if (Test-Path -LiteralPath $Application) {
+        Start-Process -FilePath $Application -WorkingDirectory $InstallDirectory
     }
 }
 """
@@ -256,22 +256,37 @@ def launch_update_helper(installer_path, install_directory, application_path, pa
     if not Path(powershell).is_file():
         raise RuntimeError("Windows PowerShell bulunamadı; güncelleme başlatılamadı.")
 
-    environment = os.environ.copy()
-    environment.update(
-        {
-            "CAYLAK_UPDATE_INSTALLER": str(Path(installer_path).resolve()),
-            "CAYLAK_UPDATE_INSTALL_DIR": str(Path(install_directory).resolve()),
-            "CAYLAK_UPDATE_APP": str(Path(application_path).resolve()),
-            "CAYLAK_UPDATE_PARENT_PID": str(parent_pid),
-        }
-    )
-    encoded_command = base64.b64encode(
-        _UPDATE_RUNNER_COMMAND.encode("utf-16le")
-    ).decode("ascii")
-    creation_flags = (
-        getattr(subprocess, "DETACHED_PROCESS", 0)
-        | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-    )
+    installer_path = Path(installer_path).resolve()
+    install_directory = Path(install_directory).resolve()
+    application_path = Path(application_path).resolve()
+    if not installer_path.is_file():
+        raise RuntimeError(f"İndirilen kurulum dosyası bulunamadı: {installer_path}")
+    if not install_directory.is_dir():
+        raise RuntimeError(f"Çaylak kurulum klasörü bulunamadı: {install_directory}")
+
+    helper_script = installer_path.with_name("update_runner.ps1")
+    try:
+        helper_script.write_text(_UPDATE_RUNNER_SCRIPT, encoding="utf-8-sig")
+    except OSError as exc:
+        raise RuntimeError(f"Güncelleme yardımcısı hazırlanamadı: {exc}") from exc
+
+    environment = {
+        key: os.environ[key]
+        for key in (
+            "SystemRoot",
+            "WINDIR",
+            "TEMP",
+            "TMP",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "USERPROFILE",
+            "PATH",
+            "PSModulePath",
+            "GEMINI_API_KEY",
+            "GEMINI_MODEL",
+        )
+        if key in os.environ
+    }
     try:
         subprocess.Popen(
             [
@@ -281,14 +296,19 @@ def launch_update_helper(installer_path, install_directory, application_path, pa
                 "Bypass",
                 "-WindowStyle",
                 "Hidden",
-                "-EncodedCommand",
-                encoded_command,
+                "-File",
+                str(helper_script),
+                str(installer_path),
+                str(install_directory),
+                str(application_path),
+                str(parent_pid),
             ],
+            cwd=str(install_directory),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             env=environment,
-            creationflags=creation_flags,
+            creationflags=getattr(subprocess, "DETACHED_PROCESS", 0),
         )
     except OSError as exc:
         raise RuntimeError(f"Güncelleme yardımcısı başlatılamadı: {exc}") from exc
