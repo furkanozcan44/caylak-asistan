@@ -122,7 +122,54 @@ class LocalAppSupportTests(unittest.TestCase):
         thread.assert_not_called()
         self.assertEqual(
             app.events.get_nowait(),
+            ("chunk", quick_greeting_reply("Selam!")),
+        )
+        self.assertEqual(
+            app.events.get_nowait(),
             ("done", ("Selam!", quick_greeting_reply("Selam!"))),
+        )
+
+    def test_retries_gemini_503_before_returning_streamed_answer(self):
+        app = AssistantApp.__new__(AssistantApp)
+        app.events = Queue()
+        payload = json.dumps({
+            "messages": [
+                {"role": "system", "content": "Sen yardımcımsın."},
+                {"role": "user", "content": "Merhaba"},
+            ],
+        }).encode("utf-8")
+        unavailable = HTTPError(
+            "https://example.com", 503, "Unavailable", {"Retry-After": "5"}, None
+        )
+        fallback_unavailable = HTTPError(
+            "https://example.com", 503, "Unavailable", {}, None
+        )
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.__iter__.return_value = iter([
+            b'data: {"candidates":[{"content":{"parts":[{"text":"Merhaba"}]}}]}\n',
+        ])
+
+        with (
+            patch("app.GEMINI_API_KEY", "test-secret"),
+            patch(
+                "app.urlopen",
+                side_effect=[unavailable, fallback_unavailable, response],
+            ) as urlopen,
+            patch("app.time.sleep") as sleep,
+        ):
+            app.request_model(payload, "Merhaba")
+
+        self.assertEqual(urlopen.call_count, 3)
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [5, 4])
+        self.assertEqual(
+            [app.events.get_nowait() for _ in range(4)],
+            [
+                ("status", "Gemini yoğun; 5 saniye sonra yeniden deneniyor (1/3)."),
+                ("status", "Gemini yoğun; 4 saniye sonra yeniden deneniyor (2/3)."),
+                ("chunk", "Merhaba"),
+                ("done", ("Merhaba", "Merhaba")),
+            ],
         )
 
     def test_builds_gemini_request_without_sending_a_key_in_payload(self):

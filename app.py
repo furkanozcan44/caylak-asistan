@@ -8,6 +8,7 @@ import subprocess
 import threading
 import tkinter as tk
 import base64
+from email.utils import parsedate_to_datetime
 import ipaddress
 import re
 import socket
@@ -41,6 +42,7 @@ MODEL = os.getenv("ASISTAN_MODEL", "gemma3:4b")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash").strip()
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
+GEMINI_RETRY_DELAYS = (2, 4, 8)
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"
 MAX_SEARCH_QUERIES = 7
 MAX_SEARCH_RESULTS = 10
@@ -216,6 +218,24 @@ def gemini_url(stream=False):
         f"?key={GEMINI_API_KEY}"
         + ("&alt=sse" if stream else "")
     )
+
+
+def gemini_retry_delay(retry_after, fallback):
+    if not retry_after:
+        return fallback
+    try:
+        delay = float(retry_after)
+    except ValueError:
+        try:
+            retry_at = parsedate_to_datetime(retry_after)
+            if retry_at.tzinfo is None:
+                retry_at = retry_at.replace(tzinfo=timezone.utc)
+            delay = (retry_at - datetime.now(timezone.utc)).total_seconds()
+        except (TypeError, ValueError, OverflowError):
+            return fallback
+    if not math.isfinite(delay):
+        return fallback
+    return min(max(delay, 0), 30)
 
 
 def generate_gemini_text(messages, timeout=180):
@@ -1220,7 +1240,9 @@ class AssistantApp:
             self.busy = True
             self.reply_started = False
             self.send_button.config(state="disabled")
-            self.events.put(("done", (prompt, quick_greeting_reply(prompt))))
+            reply = quick_greeting_reply(prompt)
+            self.events.put(("chunk", reply))
+            self.events.put(("done", (prompt, reply)))
             return
         model = GEMINI_MODEL
         search_enabled = needs_web_research(prompt)
@@ -1585,29 +1607,50 @@ class AssistantApp:
                     headers={"Content-Type": "application/json"},
                 )
                 reply = []
-                with urlopen(request, timeout=300) as response:
-                    for raw_line in response:
-                        if not raw_line:
-                            continue
-                        line = raw_line.decode("utf-8", errors="replace").strip()
-                        if not line.startswith("data:"):
-                            continue
-                        data = line[5:].strip()
-                        if not data or data == "[DONE]":
-                            continue
-                        event = json.loads(data)
-                        candidates = event.get("candidates") or []
-                        for candidate in candidates:
-                            parts = (candidate.get("content") or {}).get("parts") or []
-                            chunk = "".join(
-                                part.get("text", "")
-                                for part in parts
-                                if isinstance(part, dict)
-                            )
-                            if chunk:
-                                reply.append(chunk)
-                                if not price_range:
-                                    self.events.put(("chunk", chunk))
+                for retry_index in range(len(GEMINI_RETRY_DELAYS) + 1):
+                    try:
+                        with urlopen(request, timeout=300) as response:
+                            for raw_line in response:
+                                if not raw_line:
+                                    continue
+                                line = raw_line.decode("utf-8", errors="replace").strip()
+                                if not line.startswith("data:"):
+                                    continue
+                                data = line[5:].strip()
+                                if not data or data == "[DONE]":
+                                    continue
+                                event = json.loads(data)
+                                candidates = event.get("candidates") or []
+                                for candidate in candidates:
+                                    parts = (candidate.get("content") or {}).get("parts") or []
+                                    chunk = "".join(
+                                        part.get("text", "")
+                                        for part in parts
+                                        if isinstance(part, dict)
+                                    )
+                                    if chunk:
+                                        reply.append(chunk)
+                                        if not price_range:
+                                            self.events.put(("chunk", chunk))
+                    except HTTPError as exc:
+                        if (
+                            exc.code != 503
+                            or reply
+                            or retry_index == len(GEMINI_RETRY_DELAYS)
+                        ):
+                            raise
+                        delay = gemini_retry_delay(
+                            exc.headers.get("Retry-After") if exc.headers else None,
+                            GEMINI_RETRY_DELAYS[retry_index],
+                        )
+                        self.events.put((
+                            "status",
+                            f"Gemini yoğun; {delay:g} saniye sonra yeniden deneniyor "
+                            f"({retry_index + 1}/{len(GEMINI_RETRY_DELAYS)}).",
+                        ))
+                        time.sleep(delay)
+                        continue
+                    break
                 full_reply = "".join(reply).strip()
                 if not full_reply:
                     raise RuntimeError("Gemini boş yanıt verdi.")
