@@ -1,6 +1,6 @@
 #define AppName "Çaylak"
 #ifndef AppVersion
-  #define AppVersion "1.2.6"
+  #define AppVersion "1.2.7"
 #endif
 #define AppExeName "Çaylak.exe"
 

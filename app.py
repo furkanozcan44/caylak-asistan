@@ -38,6 +38,9 @@ OLLAMA_TAGS_URL = "http://127.0.0.1:11434/api/tags"
 OLLAMA_START_TIMEOUT = 20
 SEARCH_URL = "https://www.bing.com/search"
 MODEL = os.getenv("ASISTAN_MODEL", "gemma3:4b")
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
+GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"
 MAX_SEARCH_QUERIES = 7
 MAX_SEARCH_RESULTS = 10
@@ -174,6 +177,67 @@ def get_ollama_models():
         for model in payload["models"]
         if isinstance(model, dict) and isinstance(model.get("name"), str)
     }
+
+
+def build_gemini_request(messages, stream=False):
+    if not GEMINI_API_KEY:
+        raise RuntimeError(
+            "Gemini API anahtarı bulunamadı. PowerShell'de "
+            "GEMINI_API_KEY ve isteğe bağlı GEMINI_MODEL ortam değişkenlerini ayarlayın."
+        )
+
+    system_text = ""
+    contents = []
+    for message in messages:
+        role = message.get("role")
+        content = message.get("content")
+        if not isinstance(content, str) or not content:
+            continue
+        if role == "system":
+            system_text = content
+        else:
+            contents.append({
+                "role": "model" if role == "assistant" else "user",
+                "parts": [{"text": content}],
+            })
+
+    payload = {"contents": contents}
+    if system_text:
+        payload["systemInstruction"] = {"parts": [{"text": system_text}]}
+    if stream:
+        payload["generationConfig"] = {"temperature": 0.7}
+    return payload
+
+
+def gemini_url(stream=False):
+    action = "streamGenerateContent" if stream else "generateContent"
+    return (
+        f"{GEMINI_API_BASE}/{GEMINI_MODEL}:{action}"
+        f"?key={GEMINI_API_KEY}"
+        + ("&alt=sse" if stream else "")
+    )
+
+
+def generate_gemini_text(messages, timeout=180):
+    payload = json.dumps(build_gemini_request(messages)).encode("utf-8")
+    request = Request(
+        gemini_url(),
+        data=payload,
+        headers={"Content-Type": "application/json"},
+    )
+    with urlopen(request, timeout=timeout) as response:
+        result = json.loads(response.read().decode("utf-8"))
+    candidates = result.get("candidates") or []
+    for candidate in candidates:
+        parts = (candidate.get("content") or {}).get("parts") or []
+        text = "".join(
+            part.get("text", "")
+            for part in parts
+            if isinstance(part, dict)
+        ).strip()
+        if text:
+            return text
+    raise RuntimeError("Gemini boş yanıt verdi.")
 
 
 def ensure_ollama_ready(model):
@@ -1142,7 +1206,7 @@ class AssistantApp:
             return
         self.input.delete("1.0", "end")
         self.append_message("user", prompt)
-        model = MODEL
+        model = GEMINI_MODEL
         search_enabled = needs_web_research(prompt)
         self.pending_is_research = search_enabled
         self.busy = True
@@ -1217,12 +1281,8 @@ class AssistantApp:
 
     def plan_search_queries(self, prompt, model, price_range=None):
         planned_queries = []
-        payload = json.dumps({
-            "model": model,
-            "stream": False,
-            "format": "json",
-            "options": {"temperature": 0, "num_predict": 180},
-            "messages": [
+        try:
+            content = generate_gemini_text([
                 {
                     "role": "system",
                     "content": "Araştırma planlayıcısısın. Sadece JSON döndür: "
@@ -1231,13 +1291,7 @@ class AssistantApp:
                                "Talimat üretme; yalnızca arama sorguları oluştur."
                 },
                 {"role": "user", "content": prompt},
-            ],
-        }).encode("utf-8")
-        request = Request(OLLAMA_URL, data=payload, headers={"Content-Type": "application/json"})
-        try:
-            with urlopen(request, timeout=180) as response:
-                result = json.loads(response.read().decode("utf-8"))
-            content = result.get("message", {}).get("content", "")
+            ])
             model_queries = json.loads(content).get("queries", [])
             planned_queries = [
                 re.sub(r"\s+", " ", query).strip()
@@ -1325,11 +1379,12 @@ class AssistantApp:
         messages = self.history.copy()
         user_content = prompt
         supported_prices = []
-        self.events.put(("status", "Ollama ve model kontrol ediliyor..."))
-        try:
-            ensure_ollama_ready(model)
-        except RuntimeError as exc:
-            self.events.put(("error", str(exc)))
+        self.events.put(("status", "Gemini API kontrol ediliyor..."))
+        if not GEMINI_API_KEY:
+            self.events.put((
+                "error",
+                "Gemini API anahtarı bulunamadı. GEMINI_API_KEY ortam değişkenini ayarlayıp Çaylak'ı yeniden açın.",
+            ))
             return
         price_range = extract_price_range(prompt)
         is_vehicle_request = any(term in prompt.casefold() for term in VEHICLE_TERMS) or (
@@ -1503,9 +1558,14 @@ class AssistantApp:
     def request_model(self, payload, user_content, price_range=None, supported_prices=None):
         try:
             for attempt in range(2):
+                standard_messages = json.loads(payload.decode("utf-8")).get("messages", [])
+                gemini_payload = json.dumps(
+                    build_gemini_request(standard_messages, stream=True),
+                    ensure_ascii=False,
+                ).encode("utf-8")
                 request = Request(
-                    OLLAMA_URL,
-                    data=payload,
+                    gemini_url(stream=True),
+                    data=gemini_payload,
                     headers={"Content-Type": "application/json"},
                 )
                 reply = []
@@ -1513,15 +1573,28 @@ class AssistantApp:
                     for raw_line in response:
                         if not raw_line:
                             continue
-                        event = json.loads(raw_line)
-                        chunk = event.get("message", {}).get("content", "")
-                        if chunk:
-                            reply.append(chunk)
-                            if not price_range:
-                                self.events.put(("chunk", chunk))
+                        line = raw_line.decode("utf-8", errors="replace").strip()
+                        if not line.startswith("data:"):
+                            continue
+                        data = line[5:].strip()
+                        if not data or data == "[DONE]":
+                            continue
+                        event = json.loads(data)
+                        candidates = event.get("candidates") or []
+                        for candidate in candidates:
+                            parts = (candidate.get("content") or {}).get("parts") or []
+                            chunk = "".join(
+                                part.get("text", "")
+                                for part in parts
+                                if isinstance(part, dict)
+                            )
+                            if chunk:
+                                reply.append(chunk)
+                                if not price_range:
+                                    self.events.put(("chunk", chunk))
                 full_reply = "".join(reply).strip()
                 if not full_reply:
-                    raise RuntimeError("Model boş yanıt verdi. Model adını ve Ollama durumunu kontrol edin.")
+                    raise RuntimeError("Gemini boş yanıt verdi.")
                 invalid_prices = []
                 if price_range:
                     invalid_prices.extend(find_out_of_range_prices(full_reply, price_range))
@@ -1558,9 +1631,9 @@ class AssistantApp:
                 break
         except HTTPError as exc:
             details = exc.read().decode("utf-8", errors="replace").strip()
-            self.events.put(("error", f"Ollama HTTP hatası ({exc.code}): {details or exc.reason}"))
+            self.events.put(("error", f"Gemini HTTP hatası ({exc.code}): {details or exc.reason}"))
         except URLError as exc:
-            self.events.put(("error", f"Ollama'ya bağlanılamadı: {exc.reason}. Ollama'nın çalıştığını kontrol edin."))
+            self.events.put(("error", f"Gemini'ye bağlanılamadı: {exc.reason}."))
         except Exception as exc:
             self.events.put(("error", f"Yanıt alınırken hata oluştu: {exc}"))
 

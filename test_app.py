@@ -12,6 +12,8 @@ from urllib.error import HTTPError, URLError
 from app import (
     AssistantApp,
     acquire_single_instance,
+    build_gemini_request,
+    gemini_url,
     ensure_ollama_ready,
     extract_direct_urls,
     extract_vehicle_listings,
@@ -103,6 +105,22 @@ class DirectWebSourceTests(unittest.TestCase):
 
 
 class LocalAppSupportTests(unittest.TestCase):
+    def test_builds_gemini_request_without_sending_a_key_in_payload(self):
+        with patch("app.GEMINI_API_KEY", "test-secret"):
+            payload = build_gemini_request([
+                {"role": "system", "content": "Sen yardımcımsın."},
+                {"role": "user", "content": "Merhaba"},
+                {"role": "assistant", "content": "Selam"},
+            ], stream=True)
+
+        self.assertEqual(
+            payload["systemInstruction"]["parts"][0]["text"],
+            "Sen yardımcımsın.",
+        )
+        self.assertEqual(payload["contents"][0]["role"], "user")
+        self.assertEqual(payload["contents"][1]["role"], "model")
+        self.assertNotIn("test-secret", json.dumps(payload))
+
     @unittest.skipUnless(os.name == "nt", "Windows mutex behavior")
     def test_only_one_process_can_acquire_the_app_mutex(self):
         mutex_name = f"Local\\Caylak-Test-{os.getpid()}"
